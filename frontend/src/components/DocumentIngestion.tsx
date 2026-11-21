@@ -1,5 +1,5 @@
-import { useCallback, useState } from "react";
-import { apiUrl } from "../config/api";
+import { useCallback, useRef, useState } from "react";
+import { apiFetch } from "../config/api";
 
 type UploadStatus = "idle" | "uploading" | "success" | "error";
 
@@ -18,20 +18,24 @@ function formatApiError(status: number, data: unknown): string {
   return `${status}: Upload failed — check that the backend API is reachable and try again.`;
 }
 
-export function DocumentIngestion() {
+export function DocumentIngestion({ collectionId = "default" }: { collectionId?: string }) {
+  const busy = useRef(false);
   const [dragOver, setDragOver] = useState(false);
   const [status, setStatus] = useState<UploadStatus>("idle");
   const [message, setMessage] = useState<string>("");
   const [lastResult, setLastResult] = useState<Record<string, unknown> | null>(null);
 
   const uploadFile = useCallback(async (file: File) => {
+    if (busy.current) return;
+    if (!/\.(pdf|txt|md|text)$/i.test(file.name)) { setStatus("error"); setMessage("Choose PDF or UTF-8 text."); return; }
+    busy.current = true;
     setStatus("uploading");
     setMessage("");
     setLastResult(null);
     const fd = new FormData();
     fd.append("file", file, file.name);
     try {
-      const res = await fetch(apiUrl("/api/ingest/upload"), { method: "POST", body: fd });
+      const res = await apiFetch(`/api/collections/${encodeURIComponent(collectionId)}/documents`, { method: "POST", body: fd });
       const rawText = await res.text();
       let data: unknown = {};
       try {
@@ -51,8 +55,8 @@ export function DocumentIngestion() {
     } catch {
       setStatus("error");
       setMessage("Network error — is the backend API running and reachable?");
-    }
-  }, []);
+    } finally { busy.current = false; }
+  }, [collectionId]);
 
   const onDrop = useCallback(
     (e: React.DragEvent) => {
@@ -106,7 +110,7 @@ export function DocumentIngestion() {
           }`}
           onClick={() => document.getElementById("medrag-file-input")?.click()}
         >
-          <input id="medrag-file-input" type="file" accept=".pdf,.txt,.md,.text" className="hidden" onChange={onFileInput} />
+          <input id="medrag-file-input" disabled={status === "uploading"} type="file" accept=".pdf,.txt,.md,.text" className="hidden" onChange={onFileInput} />
           <div className="rounded-full bg-clinical-100 p-4 text-clinical-700">
             <svg className="h-10 w-10" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden>
               <path

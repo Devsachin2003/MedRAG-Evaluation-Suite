@@ -1,223 +1,92 @@
-import { useMemo, useState } from "react";
-import { apiUrl } from "../config/api";
+import { useEffect, useRef, useState } from "react";
+import { formatMetric } from "../lib/metrics";
+import { apiError, apiFetch } from "../config/api";
 
-type EvalSummary = {
-  context_precision: number;
-  faithfulness: number;
-  answer_relevancy: number;
-  output_csv?: string;
-};
+type Metric = "context_precision" | "faithfulness" | "answer_relevancy";
+const metrics: Metric[] = ["context_precision", "faithfulness", "answer_relevancy"];
+type Case = { case_id: string; question: string; ground_truth: string; generated_answer: string;
+  status: string; latency_ms: number } & Record<Metric, number | null>;
+type Result = { summary: Record<Metric, number | null>; coverage: Record<Metric, number>;
+  total_cases: number; cases: Case[]; benchmark_scope: string };
+type Job = { run_id: string; status: string; result: Result | null; error: string | null };
 
-type TestCaseRow = {
-  case_id: string;
-  question: string;
-  ground_truth: string;
-  generated_answer: string;
-  context_precision?: number;
-  faithfulness?: number;
-  answer_relevancy?: number;
-  retrieved_contexts?: string[];
-};
 
-const EMPTY_SUMMARY: EvalSummary = {
-  context_precision: 0,
-  faithfulness: 0,
-  answer_relevancy: 0,
-};
-
-function MetricCard({
-  title,
-  subtitle,
-  value,
-  suffix,
-  barPct,
-  tone,
-}: {
-  title: string;
-  subtitle: string;
-  value: number;
-  suffix: string;
-  barPct: number;
-  tone: "sky" | "emerald" | "amber";
-}) {
-  const tones = {
-    sky: "from-sky-500 to-clinical-600",
-    emerald: "from-emerald-500 to-teal-600",
-    amber: "from-amber-400 to-orange-500",
-  } as const;
-
-  return (
-    <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-soft">
-      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{title}</p>
-      <p className="mt-1 text-sm text-slate-600">{subtitle}</p>
-      <div className="mt-4 flex items-baseline gap-1">
-        <span className="font-display text-4xl font-bold tabular-nums text-ink-900">{value}</span>
-        <span className="text-lg font-medium text-slate-500">{suffix}</span>
-      </div>
-      <div className="mt-4 h-2 overflow-hidden rounded-full bg-slate-100">
-        <div
-          className={`h-full rounded-full bg-gradient-to-r ${tones[tone]} transition-[width] duration-700`}
-          style={{ width: `${Math.min(100, Math.max(0, barPct))}%` }}
-        />
-      </div>
-    </div>
-  );
-}
-
-function SourceList({ sources }: { sources?: string[] }) {
-  if (!sources || sources.length === 0) {
-    return <p className="text-xs text-slate-500">No chunks returned.</p>;
-  }
-
-  return (
-    <details>
-      <summary className="cursor-pointer text-xs font-semibold uppercase tracking-wide text-clinical-700 hover:text-clinical-800">
-        View chunks ({sources.length})
-      </summary>
-      <ul className="mt-2 space-y-2">
-        {sources.map((chunk, index) => (
-          <li key={`${index}-${chunk.slice(0, 24)}`} className="rounded-lg bg-slate-50 p-3 text-xs text-slate-700">
-            {chunk}
-          </li>
-        ))}
-      </ul>
-    </details>
-  );
-}
-
-export function EvalDashboard() {
-  const [summary, setSummary] = useState<EvalSummary>(EMPTY_SUMMARY);
-  const [cases, setCases] = useState<TestCaseRow[]>([]);
-  const [running, setRunning] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const percent = useMemo(() => {
-    const toPct = (value: number) => Math.round(Math.max(0, Math.min(1, value)) * 100);
-    return {
-      contextPrecision: toPct(summary.context_precision),
-      faithfulness: toPct(summary.faithfulness),
-      answerRelevancy: toPct(summary.answer_relevancy),
-    };
-  }, [summary]);
-
-  const runEvaluation = async () => {
-    setRunning(true);
-    setError(null);
-    try {
-      const response = await fetch(apiUrl("/api/evaluation/run"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
-      });
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
+export function EvalDashboard({ collectionId = "default" }: { collectionId?: string }) {
+  const [job, setJob] = useState<Job | null>(null);
+  const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const controller = useRef<AbortController | null>(null);
+  const active = job?.status === "queued" || job?.status === "running";
+  const runId = job?.run_id;
+  useEffect(() => () => controller.current?.abort(), []);
+  useEffect(() => {
+    if (!active || !runId) return;
+    let stopped = false;
+    let timeout: ReturnType<typeof setTimeout>;
+    const abort = new AbortController();
+    const poll = async () => {
+      try {
+        const response = await apiFetch(`/api/evaluation/runs/${runId}`, { signal: abort.signal });
+        if (!response.ok) throw new Error(await apiError(response));
+        const next = await response.json() as Job;
+        if (!stopped) { setJob(next); setError(""); }
+      } catch (err) {
+        if (!stopped) setError(`Polling failed; server evaluation may still be running. ${err instanceof Error ? err.message : ""}`);
+      } finally {
+        if (!stopped) timeout = setTimeout(poll, 3000);
       }
+    };
+    timeout = setTimeout(poll, 1500);
+    return () => { stopped = true; clearTimeout(timeout); abort.abort(); };
+  }, [active, runId]); // poll a stable job ID, not each response object
 
-      const payload = (await response.json()) as { summary?: EvalSummary; cases?: TestCaseRow[] };
-      if (payload.summary) setSummary(payload.summary);
-      if (Array.isArray(payload.cases)) setCases(payload.cases);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Evaluation failed.");
-    } finally {
-      setRunning(false);
-    }
-  };
-
-  return (
-    <section className="space-y-8">
-      <div className="rounded-2xl border border-slate-200/80 bg-white p-6 shadow-soft">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <h2 className="font-display text-xl font-bold text-ink-900">Evaluation dashboard</h2>
-            <p className="mt-1 text-sm text-slate-600">
-              Run the ragas harness against the live MedRAG pipeline and review the resulting scores and chunks.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => void runEvaluation()}
-            disabled={running}
-            className="rounded-xl bg-clinical-600 px-4 py-2 text-sm font-semibold text-white shadow-md shadow-clinical-600/20 transition hover:bg-clinical-700 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {running ? "Running..." : "Run evaluation"}
-          </button>
-        </div>
-        {error && <p className="mt-3 text-sm text-red-700">{error}</p>}
-        {summary.output_csv && <p className="mt-3 text-xs text-slate-500">CSV saved to: {summary.output_csv}</p>}
-      </div>
-
-      <div className="grid gap-4 lg:grid-cols-3">
-        <MetricCard
-          title="Context precision"
-          subtitle="Signal vs. noise in retrieved chunks"
-          value={percent.contextPrecision}
-          suffix="%"
-          barPct={percent.contextPrecision}
-          tone="sky"
-        />
-        <MetricCard
-          title="Answer faithfulness"
-          subtitle="How grounded the response is"
-          value={percent.faithfulness}
-          suffix="%"
-          barPct={percent.faithfulness}
-          tone="emerald"
-        />
-        <MetricCard
-          title="Answer relevancy"
-          subtitle="How well the answer addresses the question"
-          value={percent.answerRelevancy}
-          suffix="%"
-          barPct={percent.answerRelevancy}
-          tone="amber"
-        />
-      </div>
-
-      <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-soft">
-        <div className="border-b border-slate-100 px-5 py-4">
-          <h3 className="font-display text-lg font-semibold text-ink-900">Test cases</h3>
-          <p className="text-sm text-slate-600">PPCM-focused regression prompts with retrieved chunks and ragas scores.</p>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[1100px] text-left text-sm">
-            <thead>
-              <tr className="border-b border-slate-100 bg-slate-50/80 text-xs font-semibold uppercase tracking-wide text-slate-500">
-                <th className="px-4 py-3">Question</th>
-                <th className="px-4 py-3">Expected ground truth</th>
-                <th className="px-4 py-3">Generated answer</th>
-                <th className="px-4 py-3">Context precision</th>
-                <th className="px-4 py-3">Faithfulness</th>
-                <th className="px-4 py-3">Relevancy</th>
-                <th className="px-4 py-3">Chunks</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {cases.length === 0 ? (
-                <tr>
-                  <td className="px-4 py-6 text-slate-500" colSpan={7}>
-                    Click “Run evaluation” to generate scores.
-                  </td>
-                </tr>
-              ) : (
-                cases.map((row) => (
-                  <tr key={row.case_id} className="hover:bg-slate-50/50">
-                    <td className="max-w-xs px-4 py-3 align-top text-slate-800">{row.question}</td>
-                    <td className="max-w-xs px-4 py-3 align-top text-slate-600">{row.ground_truth}</td>
-                    <td className="max-w-xs px-4 py-3 align-top text-slate-700">{row.generated_answer}</td>
-                    <td className="px-4 py-3 align-top text-slate-700">{Math.round((row.context_precision ?? 0) * 100)}%</td>
-                    <td className="px-4 py-3 align-top text-slate-700">{Math.round((row.faithfulness ?? 0) * 100)}%</td>
-                    <td className="px-4 py-3 align-top text-slate-700">{Math.round((row.answer_relevancy ?? 0) * 100)}%</td>
-                    <td className="px-4 py-3 align-top">
-                      <SourceList sources={row.retrieved_contexts} />
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-  );
+  async function submit() {
+    setSubmitting(true); setError("");
+    controller.current = new AbortController();
+    try {
+      const response = await apiFetch("/api/evaluation/run", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ collection_id: collectionId }), signal: controller.current.signal });
+      if (!response.ok) throw new Error(await apiError(response));
+      const data = await response.json();
+      setJob({ run_id: data.run_id, status: data.status, result: null, error: null });
+    } catch (err) { setError(err instanceof Error ? err.message : "Evaluation failed"); }
+    finally { setSubmitting(false); }
+  }
+  async function download() {
+    if (!job) return;
+    try {
+      const response = await apiFetch(`/api/evaluation/runs/${job.run_id}/artifacts/results.csv`);
+      if (!response.ok) throw new Error(await apiError(response));
+      const url = URL.createObjectURL(await response.blob());
+      const anchor = document.createElement("a"); anchor.href = url; anchor.download = `${job.run_id}.csv`; anchor.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) { setError(err instanceof Error ? err.message : "Download failed"); }
+  }
+  const result = job?.result;
+  return <section className="space-y-6">
+    <div className="rounded-2xl bg-white p-6 shadow-soft">
+      <h2 className="text-xl font-semibold">Evaluation dashboard</h2>
+      <p className="my-3 text-sm text-slate-600">Evaluate against the server&apos;s versioned reference benchmark. Judge scores are estimates, not clinical validation.</p>
+      <button onClick={() => void submit()} disabled={submitting || active} className="rounded bg-clinical-600 px-4 py-2 text-white disabled:opacity-50">
+        {submitting ? "Submitting…" : active ? "Evaluation running…" : "Run evaluation"}
+      </button>
+      {job && <p className="mt-3 text-sm">Run: {job.run_id} · {job.status}</p>}
+      {(error || job?.error) && <p role="alert" className="mt-3 text-red-700">{error || job?.error}</p>}
+      {result && <><p className="mt-3">Benchmark scope: {result.benchmark_scope}</p>
+        <button onClick={() => void download()} className="mt-3 underline">Download results CSV</button></>}
+    </div>
+    <div className="grid gap-4 md:grid-cols-3">{metrics.map(metric => <div key={metric} className="rounded-xl bg-white p-5">
+      <h3>{metric.replaceAll("_", " ")}</h3>
+      <p className="my-2 text-3xl">{formatMetric(result?.summary[metric])}</p>
+      <p className="text-sm">{result ? `${result.coverage[metric]} / ${result.total_cases} cases scored` : "No evaluation yet"}</p>
+    </div>)}</div>
+    {result && <div className="overflow-auto rounded-xl bg-white p-4"><table className="w-full text-left text-sm">
+      <thead><tr>{["Question", "Reference", "Answer", ...metrics, "Latency (ms)"].map(h => <th key={h} className="p-2">{h}</th>)}</tr></thead>
+      <tbody>{result.cases.map(row => <tr key={row.case_id} className="border-t">
+        <td className="p-2">{row.question}</td><td className="p-2">{row.ground_truth}</td><td className="p-2">{row.generated_answer}</td>
+        {metrics.map(metric => <td key={metric} className="p-2">{formatMetric(row[metric])}</td>)}
+        <td className="p-2">{row.latency_ms}</td>
+      </tr>)}</tbody>
+    </table></div>}
+  </section>;
 }

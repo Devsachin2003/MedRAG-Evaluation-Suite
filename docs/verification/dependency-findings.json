@@ -1,0 +1,107 @@
+{
+  "python": [
+    {
+      "package": "chromadb",
+      "version": "1.5.9",
+      "advisories": [
+        {
+          "id": "PYSEC-2026-311",
+          "fix_versions": [],
+          "description": "A pre-authentication, code injection vulnerability in version 1.0.0 or later of the ChromaDB Python project allows an unauthenticated attacker to run arbitrary code on the server by sending a malicious model repository and trust_remote_code set to true in the\u00a0/api/v2/tenants/{tenant}/databases/{db}/collections endpoint."
+        },
+        {
+          "id": "PYSEC-2026-3814",
+          "fix_versions": [],
+          "description": "A code injection vulnerability in version 0.4.17 or later of the ChromaDB Python project allows an authenticated attacker to run arbitrary code on the server by sending a malicious model repository and trust_remote_code set to true in the\u00a0/api/v2/tenants/default_tenant/databases/default_database/collections/{collection_id} if they have the UPDATE_COLLECTION permission."
+        },
+        {
+          "id": "PYSEC-2026-3815",
+          "fix_versions": [],
+          "description": "The SimpleRBACAuthorizationProvider authorization provider in versions 0.5.0 or later of the ChromaDB Python project evaluates whether a user holds a given permission but never checks which tenant, database, or collection that permission applies to allowing users to perform cross tenant actions."
+        },
+        {
+          "id": "PYSEC-2026-3813",
+          "fix_versions": [],
+          "description": "A lack of authorization validation in version 0.4.17 or later of the ChromaDB Python project allows any authenticated users to arbitrarily read, write, update, or delete data in any tenant's collection regardless of which tenant they belong to."
+        }
+      ]
+    },
+    {
+      "package": "diskcache",
+      "version": "5.6.3",
+      "advisories": [
+        {
+          "id": "PYSEC-2026-2447",
+          "fix_versions": [],
+          "description": "DiskCache (python-diskcache) through 5.6.3 uses Python pickle for serialization by default. An attacker with write access to the cache directory can achieve arbitrary code execution when a victim application reads from the cache."
+        }
+      ]
+    },
+    {
+      "package": "ragas",
+      "version": "0.4.3",
+      "advisories": [
+        {
+          "id": "PYSEC-2026-3046",
+          "fix_versions": [],
+          "description": "A security flaw has been discovered in vibrantlabsai RAGAS up to 0.4.3. The affected element is the function _try_process_local_file/_try_process_url of the file src/ragas/metrics/collections/multi_modal_faithfulness/util.py of the component Collections Module. Performing a manipulation of the argument retrieved_contexts results in server-side request forgery. The attack can be initiated remotely. The exploit has been released to the public and may be used for attacks. The security patch for CVE-2025-45691 was applied to a different module only. The vendor was contacted early about this disclosure but did not respond in any way."
+        }
+      ]
+    }
+  ],
+  "npm_counts": {
+    "info": 0,
+    "low": 2,
+    "moderate": 7,
+    "high": 0,
+    "critical": 0,
+    "total": 9
+  },
+  "npm_packages": [
+    {
+      "name": "@typescript-eslint/eslint-plugin",
+      "severity": "moderate",
+      "fixAvailable": false
+    },
+    {
+      "name": "@typescript-eslint/parser",
+      "severity": "moderate",
+      "fixAvailable": false
+    },
+    {
+      "name": "@typescript-eslint/type-utils",
+      "severity": "moderate",
+      "fixAvailable": false
+    },
+    {
+      "name": "@typescript-eslint/typescript-estree",
+      "severity": "moderate",
+      "fixAvailable": false
+    },
+    {
+      "name": "@typescript-eslint/utils",
+      "severity": "moderate",
+      "fixAvailable": false
+    },
+    {
+      "name": "minimatch",
+      "severity": "moderate",
+      "fixAvailable": false
+    },
+    {
+      "name": "postcss-nested",
+      "severity": "low",
+      "fixAvailable": false
+    },
+    {
+      "name": "postcss-selector-parser",
+      "severity": "moderate",
+      "fixAvailable": false
+    },
+    {
+      "name": "tailwindcss",
+      "severity": "low",
+      "fixAvailable": false
+    }
+  ]
+}

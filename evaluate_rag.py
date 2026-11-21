@@ -1,64 +1,40 @@
-"""Automated MedRAG evaluation script using ragas.
-
-This script:
-- queries the existing FastAPI `/chat` endpoint
-- captures generated answers plus retrieved chunks
-- evaluates Context Precision, Answer Faithfulness, and Answer Relevancy
-- writes detailed results and summary scores to CSV
-"""
-
-from __future__ import annotations
+"""Submit the server's configured benchmark and poll its durable evaluation job."""
 
 import argparse
-import logging
+import json
 import os
 import sys
+import time
 from pathlib import Path
-from typing import Any
 
-ROOT_DIR = Path(__file__).resolve().parent
-BACKEND_DIR = ROOT_DIR / "backend"
-sys.path.insert(0, str(BACKEND_DIR))
-
-from app.eval_core import DEFAULT_OUTPUT_CSV, query_chat_api, run_medrag_evaluation  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent / "backend"))
+import httpx
+from app.settings import get_settings
 
 
-DEFAULT_API_URL = os.getenv("MEDRAG_API_URL", "http://127.0.0.1:8000")
-
-
-def configure_logging() -> None:
-    """Configure the script logger for command-line evaluation runs."""
-
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-
-
-def main() -> None:
-    """Run the MedRAG evaluation workflow against the configured backend."""
-
-    parser = argparse.ArgumentParser(description="Run MedRAG evaluation with ragas.")
-    parser.add_argument("--api-url", default=DEFAULT_API_URL, help="Base URL for the FastAPI backend.")
-    parser.add_argument(
-        "--output-csv",
-        default=str(DEFAULT_OUTPUT_CSV),
-        help="Path to the CSV file that will contain detailed scores and summary metrics.",
-    )
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--api-url", default=os.getenv("MEDRAG_API_URL", "http://127.0.0.1:8000"))
+    parser.add_argument("--wait-seconds", type=int, default=1800)
     args = parser.parse_args()
-
-    configure_logging()
-    result = run_medrag_evaluation(
-        question_runner=lambda question: query_chat_api(args.api_url, question),
-        output_csv=Path(args.output_csv),
-    )
-
-    summary = result["summary"]
-    logging.info("Saved evaluation results to %s", result["output_csv"])
-    logging.info(
-        "Context Precision: %.4f | Answer Faithfulness: %.4f | Answer Relevancy: %.4f",
-        float(summary.get("context_precision", 0.0) or 0.0),
-        float(summary.get("faithfulness", 0.0) or 0.0),
-        float(summary.get("answer_relevancy", 0.0) or 0.0),
-    )
+    headers = {"Authorization": f"Bearer {get_settings().api_token}"}
+    with httpx.Client(base_url=args.api_url.rstrip("/"), headers=headers, timeout=30) as client:
+        response = client.post("/api/evaluation/run", json={})
+        response.raise_for_status()
+        job = response.json()
+        print(f"Run {job['run_id']} submitted; results remain on the server")
+        deadline = time.monotonic() + args.wait_seconds
+        while time.monotonic() < deadline:
+            response = client.get(job["status_url"])
+            response.raise_for_status()
+            state = response.json()
+            if state["status"] not in {"queued", "running"}:
+                print(json.dumps(state, indent=2, allow_nan=False))
+                return 0 if state["status"] == "completed" else 1
+            time.sleep(3)
+        print(f"Polling timed out; server run {job['run_id']} may still be active", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

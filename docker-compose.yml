@@ -1,25 +1,29 @@
-version: "3.9"
-
 services:
   backend:
-    build:
-      context: ./backend
-    ports:
-      - "8000:8000"
-    env_file:
-      - ./backend/.env
+    build: ./backend
+    env_file: ./backend/.env
+    environment:
+      MEDRAG_ENV: production
+      MEDRAG_DATA_DIR: /var/lib/medrag
+      MEDRAG_BENCHMARK_PATH: /benchmarks/example.json
     volumes:
-      - ./backend/chroma_data:/app/backend/chroma_data
-      - ./backend/uploads:/app/backend/uploads
+      - medrag_data:/var/lib/medrag
+      - embedding_cache:/home/app/.cache/chroma
+      - ./benchmarks:/benchmarks:ro
     restart: unless-stopped
+    init: true
+    stop_grace_period: 120s
+    # Embedded Chroma, in-memory rate limits and job worker require one instance.
 
   frontend:
-    image: node:18-alpine
-    working_dir: /app
+    build: ./frontend
     ports:
-      - "5173:5173"
-    volumes:
-      - ./frontend:/app
-    command: sh -c "npm install && npm run dev -- --host 0.0.0.0 --port 5173"
+      - "127.0.0.1:8080:8080"
     depends_on:
-      - backend
+      backend:
+        condition: service_started
+    restart: unless-stopped
+
+volumes:
+  medrag_data:
+  embedding_cache:

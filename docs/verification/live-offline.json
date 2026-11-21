@@ -1,0 +1,124 @@
+{
+  "mode": "offline workflow verification; no quality scores",
+  "checks": [
+    {
+      "check": "disposable offline server required",
+      "passed": true
+    },
+    {
+      "check": "frontend served",
+      "passed": true
+    },
+    {
+      "check": "health proxy JSON",
+      "passed": true
+    },
+    {
+      "check": "offline readiness remains honest",
+      "passed": true
+    },
+    {
+      "check": "legacy chat proxy enforces auth",
+      "passed": true
+    },
+    {
+      "check": "protected collections reject missing token",
+      "passed": true
+    },
+    {
+      "check": "create live-66422d8a",
+      "passed": true
+    },
+    {
+      "check": "create live-66422d8a-other",
+      "passed": true
+    },
+    {
+      "check": "immutable config rejects duplicate",
+      "passed": true
+    },
+    {
+      "check": "invalid overlap rejected",
+      "passed": true
+    },
+    {
+      "check": "upload and index",
+      "passed": true
+    },
+    {
+      "check": "duplicate upload idempotent",
+      "passed": true
+    },
+    {
+      "check": "reject ../bad.txt",
+      "passed": true
+    },
+    {
+      "check": "reject bad.pdf",
+      "passed": true
+    },
+    {
+      "check": "reject bad.exe",
+      "passed": true
+    },
+    {
+      "check": "stream emits sources, token, done",
+      "passed": true
+    },
+    {
+      "check": "stream scoped sources",
+      "passed": true
+    },
+    {
+      "check": "empty collection cannot retrieve other corpus",
+      "passed": true
+    },
+    {
+      "check": "evaluation accepted",
+      "passed": true
+    },
+    {
+      "check": "missing judge scores reported partial",
+      "passed": true
+    },
+    {
+      "check": "missing quality never fabricated",
+      "passed": true
+    },
+    {
+      "check": "manifest records selected collection",
+      "passed": true
+    },
+    {
+      "check": "CSV downloadable",
+      "passed": true
+    },
+    {
+      "check": "artifact traversal rejected",
+      "passed": true
+    },
+    {
+      "check": "replace succeeds",
+      "passed": true
+    },
+    {
+      "check": "replacement removes stale document",
+      "passed": true
+    },
+    {
+      "check": "cross collection deletion rejected",
+      "passed": true
+    },
+    {
+      "check": "delete succeeds",
+      "passed": true
+    },
+    {
+      "check": "deleted collection is empty",
+      "passed": true
+    }
+  ],
+  "run_id": "b2ba7e6c314f4db88bc45fa546fd6471",
+  "verified_at": "2026-11-20T23:54:36.466480+00:00",
+  "restart": "Graceful backend restart retained prior partial evaluation and default documents; abrupt crash recovery not tested live."
+}

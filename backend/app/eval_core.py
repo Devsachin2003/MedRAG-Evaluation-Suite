@@ -1,251 +1,251 @@
-"""Shared MedRAG evaluation helpers for the CLI and the API."""
+"""Versioned benchmark evaluation. No invented references or silent score defaults."""
 
 from __future__ import annotations
 
-import logging
+import csv
+import hashlib
+import io
+import json
+import math
 import os
+import time
+import uuid
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any, Callable
 
-import pandas as pd
-import requests
-from chromadb.utils import embedding_functions
-from datasets import Dataset
-from dotenv import load_dotenv
-from langchain_core.embeddings import Embeddings
-from langchain_groq import ChatGroq
+import httpx
+from pydantic import BaseModel, ConfigDict, Field
 
-from app.rag_core import generate_grounded_response, retrieve_context
+from .settings import get_settings
 
-try:
+METRICS = ("context_precision", "faithfulness", "answer_relevancy")
+
+
+class BenchmarkCase(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=100)
+    question: str = Field(min_length=1, max_length=8000)
+    reference: str = Field(min_length=1, max_length=16000)
+    reference_source: str = Field(min_length=1, max_length=2000)
+
+
+class Benchmark(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1)
+    version: str = Field(min_length=1)
+    scope: str = Field(min_length=1)
+    reviewed_by: str = Field(min_length=1)
+    cases: list[BenchmarkCase] = Field(min_length=1, max_length=100)
+
+
+def load_benchmark(path: Path | None = None) -> Benchmark:
+    path = path or get_settings().benchmark_path
+    if path is None:
+        raise ValueError("Configure MEDRAG_BENCHMARK_PATH with a reviewed reference benchmark")
+    if path.stat().st_size > 2_000_000:
+        raise ValueError("Benchmark exceeds 2 MB limit")
+    benchmark = Benchmark.model_validate_json(path.read_text())
+    if len({case.id for case in benchmark.cases}) != len(benchmark.cases):
+        raise ValueError("Benchmark case IDs must be unique")
+    if any(
+        not field.strip()
+        for case in benchmark.cases
+        for field in (case.id, case.question, case.reference, case.reference_source)
+    ):
+        raise ValueError("Benchmark case fields must not be blank")
+    return benchmark
+
+
+def query_chat_api(api_url: str, question: str) -> dict:
+    headers = {}
+    if get_settings().api_token:
+        headers["Authorization"] = f"Bearer {get_settings().api_token}"
+    with httpx.Client(timeout=get_settings().request_timeout + 30) as client:
+        response = client.post(f"{api_url.rstrip('/')}/chat", json={"query": question}, headers=headers)
+        response.raise_for_status()
+    payload = response.json()
+    return {
+        "answer": payload["response"],
+        "sources": payload["sources"],
+        "retrieved_contexts": [source["text"] for source in payload["sources"]],
+    }
+
+
+def query_local_pipeline(question: str, collection_id="default") -> dict:
+    from .rag_core import generate_grounded_response, retrieve_context
+
+    contexts = retrieve_context(question, collection_id=collection_id)
+    return {
+        "answer": generate_grounded_response(question, contexts),
+        "sources": contexts,
+        "retrieved_contexts": [context["text"] for context in contexts],
+    }
+
+
+def evaluate_with_ragas(runs: list[dict]):
+    # Heavy optional scoring imports are deferred: health/chat do not import ragas.
+    from datasets import Dataset
+    from langchain_core.embeddings import Embeddings
     from ragas import evaluate
     from ragas.embeddings import LangchainEmbeddingsWrapper
     from ragas.llms import LangchainLLMWrapper
-    from ragas.metrics import answer_relevancy, context_precision, faithfulness
-except ImportError as exc:  # pragma: no cover - import guard for user guidance
-    raise SystemExit(
-        "ragas is not installed. Run: pip install ragas datasets pandas requests python-dotenv langchain-groq"
-    ) from exc
+    from ragas.metrics import AnswerRelevancy, ContextPrecision, Faithfulness
+    from ragas.run_config import RunConfig
 
+    from .rag_core import embedding_function, model_client
 
-logger = logging.getLogger(__name__)
+    class LocalEmbeddings(Embeddings):
+        def embed_documents(self, texts):
+            return [list(map(float, row)) for row in embedding_function()(texts)]
 
-BACKEND_ROOT = Path(__file__).resolve().parents[1]
-REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_OUTPUT_CSV = REPO_ROOT / "ragas_evaluation_results.csv"
+        def embed_query(self, text):
+            return self.embed_documents([text])[0]
 
-TEST_CASES: list[dict[str, str]] = [
-    {
-        "id": "ppcm-contraindications",
-        "question": "What are the contraindications or situations where a wearable cardioverter-defibrillator (WCD) is not recommended for PPCM patients?",
-        "ground_truth": (
-            "The answer should describe contraindications or situations where WCD is not recommended in PPCM, "
-            "including any limitations, patient-selection boundaries, or cases where the device should not be used."
-        ),
-    },
-    {
-        "id": "ppcm-symptoms",
-        "question": "What symptoms are commonly associated with peripartum cardiomyopathy (PPCM)?",
-        "ground_truth": (
-            "Common PPCM symptoms include shortness of breath, fatigue, orthopnea, paroxysmal nocturnal dyspnea, "
-            "edema, palpitations, and signs of heart failure."
-        ),
-    },
-    {
-        "id": "ppcm-treatment",
-        "question": "What general treatment approach is typically used for PPCM after diagnosis?",
-        "ground_truth": (
-            "Treatment usually includes standard heart-failure therapy adjusted for pregnancy or postpartum status, "
-            "plus close cardiology follow-up and supportive management."
-        ),
-    },
-]
-
-
-class ChromaDefaultEmbeddings(Embeddings):
-    """Adapter that reuses Chroma's default embedding function for ragas evaluation."""
-
-    def __init__(self) -> None:
-        self._embedding_fn = embedding_functions.DefaultEmbeddingFunction()
-
-    def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        return self._embedding_fn(texts)
-
-    def embed_query(self, text: str) -> list[float]:
-        return self._embedding_fn([text])[0]
-
-
-def load_env() -> None:
-    """Load environment variables from the backend .env file when present."""
-
-    load_dotenv(BACKEND_ROOT / ".env")
-
-
-def query_chat_api(api_url: str, question: str) -> dict[str, Any]:
-    response = requests.post(
-        f"{api_url.rstrip('/')}/chat",
-        json={"query": question},
-        timeout=180,
-    )
-    response.raise_for_status()
-    payload = response.json()
-
-    sources = payload.get("sources") or []
-    retrieved_contexts = [
-        source.get("text", "")
-        for source in sources
-        if isinstance(source, dict) and source.get("text")
-    ]
-
-    return {
-        "answer": payload.get("response", ""),
-        "sources": sources,
-        "retrieved_contexts": retrieved_contexts,
-    }
-
-
-def query_local_pipeline(question: str) -> dict[str, Any]:
-    contexts = retrieve_context(question, k=6)
-    answer = generate_grounded_response(question, contexts)
-    return {
-        "answer": answer,
-        "sources": contexts,
-        "retrieved_contexts": [context.get("text", "") for context in contexts if context.get("text")],
-    }
-
-
-def build_runs(question_runner: Callable[[str], dict[str, Any]]) -> list[dict[str, Any]]:
-    runs: list[dict[str, Any]] = []
-    for case in TEST_CASES:
-        logger.info("Evaluating %s", case["id"])
-        result = question_runner(case["question"])
-        runs.append(
+    dataset = Dataset.from_list(
+        [
             {
-                "case_id": case["id"],
-                "question": case["question"],
-                "ground_truth": case["ground_truth"],
-                "generated_answer": result["answer"],
-                "retrieved_contexts": result["retrieved_contexts"],
-                "retrieved_sources_json": result["sources"],
+                "question": r["question"],
+                "answer": r["generated_answer"],
+                "contexts": r["retrieved_contexts"],
+                "ground_truth": r["ground_truth"],
             }
-        )
-    return runs
-
-
-def build_ragas_dataset(runs: list[dict[str, Any]]) -> Dataset:
-    records: list[dict[str, Any]] = []
-    for run in runs:
-        contexts = [context for context in run["retrieved_contexts"] if isinstance(context, str) and context.strip()]
-        ground_truth = run["ground_truth"]
-        answer = run["generated_answer"]
-        question = run["question"]
-
-        records.append(
-            {
-                "case_id": run["case_id"],
-                "question": question,
-                "user_input": question,
-                "answer": answer,
-                "response": answer,
-                "contexts": contexts,
-                "retrieved_contexts": contexts,
-                "ground_truth": ground_truth,
-                "reference": ground_truth,
-                "ground_truths": [ground_truth],
-            }
-        )
-
-    return Dataset.from_list(records)
-
-
-def evaluate_with_ragas(dataset: Dataset) -> pd.DataFrame:
-    groq_api_key = os.getenv("GROQ_API_KEY")
-    groq_model = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
-
-    if not groq_api_key:
-        raise SystemExit("GROQ_API_KEY is missing. Put it in backend/.env or your environment before running this script.")
-
-    evaluator_llm = LangchainLLMWrapper(
-        ChatGroq(api_key=groq_api_key, model=groq_model, temperature=0.0, streaming=False)
+            for r in runs
+        ]
     )
-    evaluator_embeddings = LangchainEmbeddingsWrapper(ChromaDefaultEmbeddings())
-
     result = evaluate(
-        dataset=dataset,
-        metrics=[context_precision, faithfulness, answer_relevancy],
-        llm=evaluator_llm,
-        embeddings=evaluator_embeddings,
+        dataset,
+        metrics=[ContextPrecision(), Faithfulness(), AnswerRelevancy()],
+        llm=LangchainLLMWrapper(model_client(judge=True)),
+        embeddings=LangchainEmbeddingsWrapper(LocalEmbeddings()),
+        run_config=RunConfig(timeout=get_settings().request_timeout, max_retries=1, max_workers=2),
+        show_progress=False,
+        raise_exceptions=False,
     )
-
-    if hasattr(result, "to_pandas"):
-        return result.to_pandas()
-    if isinstance(result, pd.DataFrame):
-        return result
-
-    return pd.DataFrame(result)
+    return result.to_pandas()
 
 
-def write_csv(runs: list[dict[str, Any]], scores_df: pd.DataFrame, output_csv: Path) -> pd.DataFrame:
-    base_df = pd.DataFrame(runs)
-    
-    # Ensure indices are clean and aligned
-    base_df = base_df.reset_index(drop=True)
-    scores_df = scores_df.reset_index(drop=True)
-    
-    # Remove any duplicate columns from scores_df
-    scores_df = scores_df.loc[:, ~scores_df.columns.duplicated(keep='first')]
-    
-    # Only keep metric columns from scores_df
-    metric_columns = [col for col in scores_df.columns if col in {"context_precision", "faithfulness", "answer_relevancy"}]
-    scores_df = scores_df[metric_columns]
-    
-    # Combine horizontally
-    combined = pd.concat([base_df, scores_df], axis=1)
-    combined = combined.loc[:, ~combined.columns.duplicated(keep='first')]
-    
-    # Build summary row
-    summary_row = {}
-    for col in combined.columns:
-        if col in metric_columns:
-            summary_row[col] = combined[col].mean()
-        elif col == "case_id":
-            summary_row[col] = "summary"
-        elif col == "question":
-            summary_row[col] = "AVERAGE"
-        else:
-            summary_row[col] = ""
-    
-    # Create summary dataframe ensuring same columns as combined
-    summary_df = pd.DataFrame([summary_row], columns=combined.columns)
-    
-    # Append summary row
-    final_df = pd.concat([combined, summary_df], axis=0, ignore_index=True)
-    final_df.to_csv(output_csv, index=False)
-    return final_df
+def summarize(runs: list[dict], scores) -> tuple[list[dict], dict, dict]:
+    if len(runs) != len(scores):
+        raise ValueError("Scorer returned a different number of rows than benchmark cases")
+    if any(metric not in scores.columns for metric in METRICS):
+        raise ValueError("Scorer omitted required metrics")
+    cases = []
+    for i, run in enumerate(runs):
+        case = dict(run)
+        for metric in METRICS:
+            try:
+                value = float(scores.iloc[i][metric])
+            except (TypeError, ValueError):
+                value = math.nan
+            case[metric] = value if math.isfinite(value) and 0 <= value <= 1 else None
+        case["status"] = "complete" if all(case[m] is not None for m in METRICS) else "partial"
+        cases.append(case)
+    coverage = {metric: sum(case[metric] is not None for case in cases) for metric in METRICS}
+    summary = {
+        metric: (
+            sum(case[metric] for case in cases if case[metric] is not None) / coverage[metric]
+            if coverage[metric]
+            else None
+        )
+        for metric in METRICS
+    }
+    return cases, summary, coverage
+
+
+def atomic_write(path: Path, text: str):
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(text)
+    os.replace(temporary, path)
+
+
+def export_csv(cases: list[dict], path: Path):
+    buffer = io.StringIO()
+    columns = [
+        "case_id",
+        "question",
+        "ground_truth",
+        "reference_source",
+        "generated_answer",
+        "retrieved_contexts",
+        "sources",
+        "latency_ms",
+        "status",
+        *METRICS,
+    ]
+    writer = csv.DictWriter(buffer, fieldnames=columns)
+    writer.writeheader()
+    for case in cases:
+        row = {}
+        for key in columns:
+            value = case.get(key)
+            if isinstance(value, (dict, list)):
+                value = json.dumps(value, ensure_ascii=False)
+            if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@", "\t", "\r")):
+                value = "'" + value  # spreadsheet formula injection protection
+            row[key] = value
+        writer.writerow(row)
+    atomic_write(path, buffer.getvalue())
 
 
 def run_medrag_evaluation(
-    *,
-    question_runner: Callable[[str], dict[str, Any]],
-    output_csv: Path | None = None,
+    *, question_runner: Callable, run_dir: Path, benchmark: Benchmark | None = None,
+    collection_metadata: dict | None = None
 ) -> dict[str, Any]:
-    load_env()
-    output_path = Path(output_csv) if output_csv is not None else DEFAULT_OUTPUT_CSV
+    benchmark = benchmark or load_benchmark()
+    if run_dir.exists():
+        raise FileExistsError("Evaluation run directory already exists")
+    run_dir.mkdir(parents=True)
+    from .rag_core import _build_messages
 
-    runs = build_runs(question_runner)
-    dataset = build_ragas_dataset(runs)
-    scores_df = evaluate_with_ragas(dataset)
-    final_df = write_csv(runs, scores_df, output_path)
-
-    summary_row = final_df[final_df["case_id"] == "summary"].iloc[0].to_dict()
-    case_rows = final_df[final_df["case_id"] != "summary"].to_dict(orient="records")
-
-    return {
-        "summary": {
-            "context_precision": float(summary_row.get("context_precision", 0.0) or 0.0),
-            "faithfulness": float(summary_row.get("faithfulness", 0.0) or 0.0),
-            "answer_relevancy": float(summary_row.get("answer_relevancy", 0.0) or 0.0),
-        },
-        "cases": case_rows,
-        "output_csv": str(output_path.resolve()),
+    settings = get_settings()
+    manifest = {
+        "run_id": run_dir.name,
+        "benchmark": benchmark.model_dump(),
+        "benchmark_sha256": hashlib.sha256(benchmark.model_dump_json().encode()).hexdigest(),
+        "generator_model": settings.groq_model,
+        "judge_model": settings.judge_model,
+        "embedding": "Chroma DefaultEmbeddingFunction/all-MiniLM-L6-v2",
+        "retrieval": {"k": 6, "vector_weight": 0.7, "bm25_weight": 0.3, "rrf_constant": 60},
+        "chunking": (collection_metadata or {}).get("config", {"chunk_size": 900, "chunk_overlap": 120}),
+        "collection": collection_metadata,
+        "prompt_sha256": hashlib.sha256(str(_build_messages("", [])).encode()).hexdigest(),
+        "versions": {name: version(name) for name in ("ragas", "chromadb", "langchain-groq")},
+        "revision": os.getenv("MEDRAG_VERSION", "unversioned"),
+        "note": "Judge estimates are not clinical validation. Repeated hosted LLM runs may differ.",
     }
+    atomic_write(run_dir / "manifest.json", json.dumps(manifest, indent=2))
+    runs = []
+    for case in benchmark.cases:
+        started = time.monotonic()
+        result = question_runner(case.question)
+        runs.append(
+            {
+                "case_id": case.id,
+                "question": case.question,
+                "ground_truth": case.reference,
+                "reference_source": case.reference_source,
+                "generated_answer": result["answer"],
+                "retrieved_contexts": result["retrieved_contexts"],
+                "sources": result["sources"],
+                "latency_ms": round((time.monotonic() - started) * 1000, 2),
+            }
+        )
+        atomic_write(run_dir / "responses.json", json.dumps(runs, indent=2, allow_nan=False))
+    cases, summary, coverage = summarize(runs, evaluate_with_ragas(runs))
+    result = {
+        "run_id": run_dir.name,
+        "status": "completed" if all(c["status"] == "complete" for c in cases) else "partial",
+        "summary": summary,
+        "coverage": coverage,
+        "total_cases": len(cases),
+        "cases": cases,
+        "benchmark_scope": benchmark.scope,
+    }
+    atomic_write(run_dir / "results.json", json.dumps(result, indent=2, allow_nan=False))
+    export_csv(cases, run_dir / "results.csv")
+    return result
+
+
+def new_run_dir() -> Path:
+    return get_settings().data_dir / "runs" / uuid.uuid4().hex

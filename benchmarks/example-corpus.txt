@@ -1,0 +1,4 @@
+MedRAG synthetic operations handbook, version 1.
+The fictional Cedar service stores evaluation artifacts for 14 days.
+Cedar deployments run one application worker. Backup verification happens every Friday.
+This is a synthetic software test document, not medical guidance or a real organization policy.

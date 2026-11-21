@@ -6,18 +6,11 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      // Long timeouts: first Chroma embedding / large PDFs can exceed dev-proxy defaults.
-      "/api": {
+      "^/(api(?:/|$)|health$|ready$|version$|chat$|ingest$)": {
         target: "http://127.0.0.1:8000",
         changeOrigin: true,
         timeout: 600_000,
         proxyTimeout: 600_000,
-      },
-      "/health": {
-        target: "http://127.0.0.1:8000",
-        changeOrigin: true,
-        timeout: 60_000,
-        proxyTimeout: 60_000,
       },
     },
   },

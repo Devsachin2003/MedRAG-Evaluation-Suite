@@ -1,1 +1,1 @@
-{"root":["./src/app.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/components/chat.tsx","./src/components/documentingestion.tsx","./src/components/evaldashboard.tsx"],"version":"5.6.3"}
+{"root":["./src/app.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/components/chat.tsx","./src/components/collections.tsx","./src/components/documentingestion.tsx","./src/components/evaldashboard.test.ts","./src/components/evaldashboard.tsx","./src/config/api.ts","./src/lib/metrics.ts","./src/lib/stream.test.ts","./src/lib/stream.ts"],"version":"5.6.3"}

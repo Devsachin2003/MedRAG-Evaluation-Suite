@@ -7,6 +7,15 @@ MedRAG Evaluation Suite is a medical retrieval-augmented generation (RAG) demo b
 - generating grounded answers with Groq-hosted LLMs
 - evaluating the system with ragas and exporting reproducible CSV results
 
+## Collection workflows
+
+The local EvalOps implementation supports separate document collections with fixed
+chunking settings, document replacement/deletion, and collection-scoped chat and
+evaluation. See [collection API and limitations](docs/COLLECTIONS.md),
+[implementation plan](docs/IMPLEMENTATION_PLAN.md), and
+[verified progress](docs/PROGRESS.md). This is a private shared-team deployment;
+collection scoping is not per-user authorization.
+
 ## Architecture Overview
 
 The repository is split into a small FastAPI backend and a React frontend:
@@ -15,7 +24,7 @@ The repository is split into a small FastAPI backend and a React frontend:
 - **LangChain** provides the document splitting, retrieval orchestration, and Groq model integration.
 - **ChromaDB** stores embedded document chunks for semantic retrieval.
 - **BM25** provides keyword-based retrieval to complement vector search.
-- **EnsembleRetriever** combines both retrievers so the system can balance semantic and lexical signals.
+- **Weighted reciprocal-rank fusion** combines both retrievers so the system can balance semantic and lexical signals.
 - **Groq** provides the chat and evaluation LLMs used by the app.
 - **ragas** computes the evaluation metrics and writes a summary CSV for inspection.
 
@@ -49,8 +58,8 @@ graph TD
 
 ## Prerequisites
 
-- Python 3.10+
-- Node.js 18+
+- Python 3.11+
+- Node.js 22.12+
 - A Groq API key available in your environment
 
 ## Backend Setup

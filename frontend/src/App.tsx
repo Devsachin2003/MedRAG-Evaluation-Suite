@@ -1,7 +1,10 @@
 import { useState } from "react";
+import { Collections } from "./components/Collections";
 import { Chat } from "./components/Chat";
 import { DocumentIngestion } from "./components/DocumentIngestion";
 import { EvalDashboard } from "./components/EvalDashboard";
+
+import { setAccessToken } from "./config/api";
 
 type Tab = "ingest" | "chat" | "eval";
 
@@ -12,6 +15,9 @@ const tabs: { id: Tab; label: string; description: string }[] = [
 ];
 
 export default function App() {
+  const [collectionId, setCollectionId] = useState("default");
+  const [token, setToken] = useState("");
+  const [connected, setConnected] = useState(false);
   const [tab, setTab] = useState<Tab>("ingest");
 
   return (
@@ -52,9 +58,18 @@ export default function App() {
       </header>
 
       <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6 lg:px-8">
-        {tab === "ingest" && <DocumentIngestion />}
-        {tab === "chat" && <Chat />}
-        {tab === "eval" && <EvalDashboard />}
+        {import.meta.env.VITE_OFFLINE_DEMO === "true" && <p role="status" className="mb-4 rounded border border-amber-400 bg-amber-50 p-4 text-amber-950">Offline verification demo: deterministic test embeddings, extracted-text replies, and no quality scores. No live LLM calls or clinical validation.</p>}
+        <form onSubmit={e => { e.preventDefault(); setAccessToken(token); setConnected(true); setToken(""); }} className="mb-6 flex flex-wrap items-center gap-3 rounded-xl bg-white p-4">
+          <label htmlFor="access-token">Team access token</label>
+          <input id="access-token" type="password" autoComplete="off" value={token} onChange={e => setToken(e.target.value)} className="rounded border p-2" />
+          <button type="submit" className="rounded bg-clinical-600 px-3 py-2 text-white">Use token</button>
+          {connected && <span className="text-sm">Token set for this session.</span>}
+          <button type="button" onClick={() => { setAccessToken(""); setConnected(false); }} className="text-sm">Clear token</button>
+        </form>
+        <Collections selected={collectionId} onSelect={setCollectionId} />
+        {tab === "ingest" && <DocumentIngestion key={collectionId} collectionId={collectionId} />}
+        {tab === "chat" && <Chat key={collectionId} collectionId={collectionId} />}
+        {tab === "eval" && <EvalDashboard key={collectionId} collectionId={collectionId} />}
       </main>
 
       <footer className="border-t border-slate-200/80 bg-white/50 py-6 text-center text-xs text-slate-500">

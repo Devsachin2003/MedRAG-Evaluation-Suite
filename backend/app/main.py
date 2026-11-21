@@ -1,4 +1,3 @@
-"""Compatibility wrapper that preserves the old `uvicorn app.main:app` entry point."""
+"""Compatibility entry point: run uvicorn from the backend directory."""
 
-from main import app
-
+from main import app as app

@@ -1,0 +1,8 @@
+.env*
+data/
+chroma_data/
+uploads/
+__pycache__/
+.pytest_cache/
+tests/
+*.pyc

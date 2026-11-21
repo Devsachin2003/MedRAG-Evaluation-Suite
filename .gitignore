@@ -21,3 +21,22 @@ frontend/.env.local
 .idea/
 .vscode/
 *.swp
+
+# Runtime state and generated tooling output
+backend/data/
+**/__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.tsbuildinfo
+coverage/
+
+.local/
+
+# Safety net: OS junk, logs, local env files, keys
+.DS_Store
+*.log
+node_modules/
+.env.*
+!.env.example
+*.pem
+*.key

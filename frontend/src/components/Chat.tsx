@@ -1,5 +1,6 @@
-import { useCallback, useRef, useState } from "react";
-import { apiUrl } from "../config/api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { apiFetch, apiError } from "../config/api";
+import { consumeStream } from "../lib/stream";
 
 export type SourceChunk = {
   text: string;
@@ -17,20 +18,12 @@ type ChatTurn = {
   sources?: SourceChunk[];
 };
 
-function parseSseData(line: string): unknown | null {
-  const prefix = "data: ";
-  if (!line.startsWith(prefix)) return null;
-  try {
-    return JSON.parse(line.slice(prefix.length));
-  } catch {
-    return null;
-  }
-}
-
-export function Chat() {
+export function Chat({ collectionId = "default" }: { collectionId?: string }) {
   const [messages, setMessages] = useState<ChatTurn[]>([]);
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => abortRef.current?.abort(), []);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const scrollToBottom = () => {
@@ -50,77 +43,48 @@ export function Chat() {
     setStreaming(true);
     scrollToBottom();
 
-    const payload = {
-      messages: nextHistory.map((m) => ({ role: m.role, content: m.content })),
-    };
+    const payload = { collection_id: collectionId, messages: [{ role: "user", content: trimmed }] };
 
     let assistantContent = "";
     let sources: SourceChunk[] = [];
 
     try {
-      const res = await fetch(apiUrl("/api/chat/stream"), {
+      abortRef.current = new AbortController();
+      const res = await apiFetch("/api/chat/stream", {
+        signal: abortRef.current.signal,
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
 
-      if (!res.ok || !res.body) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-
-      const reader = res.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() ?? "";
-
-        for (const line of lines) {
-          const parsed = parseSseData(line) as { type?: string; token?: string; sources?: SourceChunk[] } | null;
-          if (!parsed || typeof parsed !== "object") continue;
-
-          if (parsed.type === "sources" && Array.isArray(parsed.sources)) {
-            sources = parsed.sources;
-            setMessages((prev) =>
-              prev.map((m) => (m.id === assistantId ? { ...m, sources: [...parsed.sources!] } : m))
-            );
-          }
-          if (parsed.type === "token" && typeof parsed.token === "string") {
-            assistantContent += parsed.token;
-            setMessages((prev) =>
-              prev.map((m) => (m.id === assistantId ? { ...m, content: assistantContent } : m))
-            );
-            scrollToBottom();
-          }
+      if (!res.ok) throw new Error(await apiError(res));
+      await consumeStream(res, (event) => {
+        if (event.type === "sources" && Array.isArray(event.sources)) {
+          sources = event.sources as SourceChunk[];
+          setMessages(prev => prev.map(m => m.id === assistantId ? { ...m, sources } : m));
         }
-      }
-    } catch {
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === assistantId
-            ? {
-                ...m,
-                content: "Could not reach the chat endpoint. Check that the backend API is running and reachable.",
-                sources,
-              }
-            : m
-        )
-      );
+        if (event.type === "token" && typeof event.token === "string") {
+          assistantContent += event.token;
+          setMessages(prev => prev.map(m => m.id === assistantId ? { ...m, content: assistantContent } : m));
+          scrollToBottom();
+        }
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Chat failed";
+      setMessages(prev => prev.map(m => m.id === assistantId
+        ? { ...m, content: `${assistantContent}${assistantContent ? "\n\n" : ""}[Incomplete: ${message}]`, sources }
+        : m));
     } finally {
       setStreaming(false);
       scrollToBottom();
     }
-  }, [input, messages, streaming]);
+  }, [input, messages, streaming, collectionId]);
 
   return (
     <section className="flex h-[calc(100vh-12rem)] min-h-[420px] flex-col rounded-2xl border border-slate-200/80 bg-white shadow-soft">
       <div className="border-b border-slate-100 px-5 py-4">
         <h2 className="font-display text-lg font-semibold text-ink-900">RAG chat</h2>
-        <p className="text-sm text-slate-600">Answers use retrieved chunks from your indexed documents.</p>
+        <p className="text-sm text-slate-600">Each question uses your indexed documents independently; previous turns are not sent to the model.</p>
       </div>
 
       <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4 scrollbar-thin sm:px-6">
@@ -175,8 +139,10 @@ export function Chat() {
       </div>
 
       <div className="border-t border-slate-100 p-4 sm:p-5">
+        {streaming && <button type="button" onClick={() => abortRef.current?.abort()} className="mb-2 text-sm text-red-700">Stop response</button>}
         <div className="flex gap-2">
           <textarea
+            maxLength={8000}
             rows={2}
             value={input}
             onChange={(e) => setInput(e.target.value)}

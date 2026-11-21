@@ -1,0 +1,11 @@
+{
+  "name": "synthetic-operations-smoke",
+  "version": "1",
+  "scope": "Synthetic nonclinical workflow demonstration; not a medical quality benchmark",
+  "reviewed_by": "Repository fixture author; replace with domain reviewer for real benchmarks",
+  "cases": [
+    {"id": "retention", "question": "How long does Cedar retain evaluation artifacts?", "reference": "Cedar retains evaluation artifacts for 14 days.", "reference_source": "example-corpus.txt, line 2"},
+    {"id": "backup", "question": "When does Cedar verify its backups?", "reference": "Backup verification happens every Friday.", "reference_source": "example-corpus.txt, line 3"},
+    {"id": "missing", "question": "What is Cedar's monthly hosting price?", "reference": "The supplied handbook does not specify a monthly hosting price.", "reference_source": "example-corpus.txt; no pricing information is present"}
+  ]
+}
